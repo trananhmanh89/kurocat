@@ -5,14 +5,21 @@
 //! and a slow 0.68 Hz breathing swell, then softened by a low-pass filter.
 //!
 //! Usage: call [`set_purr_intensity`] every frame with 0 (silent) to 1 (full purr), and
-//! [`set_sound_enabled`] when the sound setting changes. The audio device is only opened the
-//! first time a purr is needed.
+//! [`set_sound_enabled`] when the sound setting changes. The audio device is only opened while
+//! a purr is needed, and is closed again after a few seconds of silence. An open output stream
+//! counts as "audio in use" for Windows and would stop the PC from going to sleep.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How long the purr must stay silent before the audio device is closed.
+const CLOSE_AFTER_SILENCE: Duration = Duration::from_secs(3);
+/// How often the audio thread checks whether the purr is still needed.
+const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whether sound is switched on in the settings.
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -24,6 +31,8 @@ static TARGET_GAIN: AtomicU32 = AtomicU32::new(0);
 static GAIN_TIME_CONSTANT: AtomicU32 = AtomicU32::new(0);
 /// The last intensity that was applied (to skip tiny changes).
 static CURRENT_INTENSITY: Mutex<f32> = Mutex::new(0.0);
+/// The audio thread, so it can be woken up when a purr starts.
+static AUDIO_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 
 /// Switches the purr sound on or off. Switching off silences a running purr.
 ///
@@ -57,17 +66,30 @@ pub fn set_purr_intensity(intensity: f32) {
         *current = target;
     }
 
-    if target > 0.01 && !started {
-        start_audio_thread();
-    }
-
     let time_constant: f32 = if target > 0.01 { 0.14 } else { 0.22 };
     GAIN_TIME_CONSTANT.store(time_constant.to_bits(), Ordering::Relaxed);
     TARGET_GAIN.store((target * 0.26).to_bits(), Ordering::Relaxed);
+
+    if target > 0.01 {
+        if started {
+            if let Some(thread) = AUDIO_THREAD.get() {
+                thread.unpark();
+            }
+        } else {
+            start_audio_thread();
+        }
+    }
 }
 
-/// Starts the thread that owns the audio stream. The stream is kept alive for the rest of the
-/// program. Failing to open a device is not an error: the pet simply stays silent.
+/// Tells whether a purr is currently wanted.
+///
+/// @return True when the target gain is above zero.
+fn purr_wanted() -> bool {
+    f32::from_bits(TARGET_GAIN.load(Ordering::Relaxed)) > 0.0
+}
+
+/// Starts the thread that opens and closes the audio stream. Failing to open a device is not
+/// an error: the pet simply stays silent.
 fn start_audio_thread() {
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
@@ -75,24 +97,67 @@ fn start_audio_thread() {
     let spawned = std::thread::Builder::new()
         .name("purr-audio".to_string())
         .spawn(run_audio_thread);
-    if spawned.is_err() {
-        eprintln!("[audio] could not start the audio thread");
+    match spawned {
+        Ok(handle) => {
+            let _ = AUDIO_THREAD.set(handle.thread().clone());
+        }
+        Err(_) => eprintln!("[audio] could not start the audio thread"),
     }
 }
 
-/// Body of the audio thread: opens the default output device, plays the purr stream and then
-/// waits forever so the stream is never dropped.
+/// Body of the audio thread: waits for a purr, opens the default output device while it plays,
+/// and closes the device again once the purr has been silent for a while.
 fn run_audio_thread() {
+    loop {
+        while !purr_wanted() {
+            std::thread::park_timeout(Duration::from_secs(1));
+        }
+        match open_stream() {
+            Some(stream) => {
+                play_until_silent();
+                drop(stream);
+            }
+            None => {
+                // Do not retry until the next purr, so a missing device is not polled.
+                while purr_wanted() {
+                    std::thread::sleep(CHECK_INTERVAL);
+                }
+            }
+        }
+    }
+}
+
+/// Waits while the open stream plays, and returns once the purr has been silent for
+/// [`CLOSE_AFTER_SILENCE`].
+fn play_until_silent() {
+    let mut silent_since: Option<Instant> = None;
+    loop {
+        std::thread::sleep(CHECK_INTERVAL);
+        if purr_wanted() {
+            silent_since = None;
+            continue;
+        }
+        let since = *silent_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= CLOSE_AFTER_SILENCE {
+            return;
+        }
+    }
+}
+
+/// Opens the default output device and starts the purr stream on it.
+///
+/// @return The playing stream, or None when no device could be opened.
+fn open_stream() -> Option<cpal::Stream> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         eprintln!("[audio] no output device");
-        return;
+        return None;
     };
     let supported = match device.default_output_config() {
         Ok(config) => config,
         Err(error) => {
             eprintln!("[audio] no output config: {error}");
-            return;
+            return None;
         }
     };
     let sample_format = supported.sample_format();
@@ -110,16 +175,14 @@ fn run_audio_thread() {
         Ok(stream) => stream,
         Err(error) => {
             eprintln!("[audio] could not open stream: {error}");
-            return;
+            return None;
         }
     };
     if let Err(error) = stream.play() {
         eprintln!("[audio] could not play stream: {error}");
-        return;
+        return None;
     }
-    loop {
-        std::thread::park();
-    }
+    Some(stream)
 }
 
 /// Builds the output stream for one sample type.
