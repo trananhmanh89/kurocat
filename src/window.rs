@@ -10,7 +10,7 @@ use crate::banner::Banner;
 use crate::cats::{self, CatSkinConfig};
 use crate::config::AppSettings;
 use crate::engine::{now_ms, Engine, KeyboardOrientation};
-use crate::events::{self, AppEvent, WindowCommand, WM_APP_EVENT};
+use crate::events::{self, AppEvent, WindowCommand, WM_APP_EVENT, WM_KUROCAT_QUIT};
 use crate::input_hook::InputEvent;
 use crate::keyboard_layout::KeyboardLayoutId;
 use crate::menus::{self, MenuOutcome};
@@ -1239,6 +1239,11 @@ unsafe extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPA
         }
         WM_DPICHANGED => {
             with_state(|state| state.on_dpi_changed(lparam));
+            0
+        }
+        WM_KUROCAT_QUIT => {
+            // A newly started KuroCat replaces this one.
+            events::send(AppEvent::Quit);
             0
         }
         WM_CLOSE => 0,

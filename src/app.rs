@@ -321,6 +321,9 @@ fn start_demo_input() {
 /// Runs the desktop pet until the user quits.
 pub fn run() {
     wait_for_previous_process_if_requested();
+    if !crate::single_instance::take_over_previous_instance() {
+        return;
+    }
 
     let mut initial_settings = load_settings();
     // Always start unlocked, so a user who locked click-through by accident can never be trapped.

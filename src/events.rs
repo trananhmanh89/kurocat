@@ -12,6 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// Window message posted to the main window whenever a new event is queued.
 pub const WM_APP_EVENT: u32 = 0x8000 + 41;
+/// Window message a newly started KuroCat posts to the running one to make it quit.
+pub const WM_KUROCAT_QUIT: u32 = 0x8000 + 42;
 
 /// Where the cursor is relative to the pet, computed by the hit-test thread.
 #[derive(Clone, Copy, Debug, Default)]

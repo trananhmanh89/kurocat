@@ -20,6 +20,7 @@ mod mcp;
 mod menus;
 mod privacy;
 mod render;
+mod single_instance;
 mod skins;
 mod tray;
 mod window;
