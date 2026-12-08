@@ -60,6 +60,115 @@ fn append_separator(menu: &Menu) {
     let _ = menu.append(&PredefinedMenuItem::separator());
 }
 
+/// The statistics items shown directly in the right-click menu and the tray menu (no submenu):
+/// open the window, count the current app as a game, turn counting on or off, and open the
+/// folder that holds `stats.json`.
+pub struct StatsMenuItems {
+    pub open_window: MenuItem,
+    pub toggle_game: CheckMenuItem,
+    pub enabled: CheckMenuItem,
+    pub open_folder: MenuItem,
+}
+
+impl StatsMenuItems {
+    /// Creates the items for the current settings and foreground app.
+    ///
+    /// @param id_prefix "ctx:" or "tray:"; action ids become `<prefix>stats:<action>`.
+    /// @param settings The current settings.
+    /// @return The items, not yet added to a menu.
+    pub fn new(id_prefix: &str, settings: &AppSettings) -> StatsMenuItems {
+        let items = StatsMenuItems {
+            open_window: MenuItem::with_id(
+                format!("{}stats:open-window", id_prefix),
+                "Open statistics window…",
+                true,
+                None,
+            ),
+            toggle_game: CheckMenuItem::with_id(
+                format!("{}stats:toggle-game", id_prefix),
+                "Count the current app as a game",
+                false,
+                false,
+                None,
+            ),
+            enabled: CheckMenuItem::with_id(
+                format!("{}stats:enabled", id_prefix),
+                "Count keys and clicks",
+                true,
+                settings.stats_enabled,
+                None,
+            ),
+            open_folder: MenuItem::with_id(
+                format!("{}stats:open-folder", id_prefix),
+                "Open statistics folder",
+                true,
+                None,
+            ),
+        };
+        items.refresh(settings);
+        items
+    }
+
+    /// Updates the check marks and the current app's name. Call it right before the menu opens.
+    ///
+    /// @param settings The current settings.
+    pub fn refresh(&self, settings: &AppSettings) {
+        self.enabled.set_checked(settings.stats_enabled);
+        match crate::stats::current_app() {
+            Some(app) => {
+                let name = crate::stats::report::display_name(&app.exe);
+                self.toggle_game.set_text(format!("Count {} as a game", name));
+                self.toggle_game.set_checked(app.is_game);
+                self.toggle_game.set_enabled(true);
+            }
+            None => {
+                self.toggle_game.set_text("Count the current app as a game");
+                self.toggle_game.set_checked(false);
+                self.toggle_game.set_enabled(false);
+            }
+        }
+    }
+
+    /// Adds the items to a menu, in order.
+    ///
+    /// @param menu The menu.
+    pub fn append_to(&self, menu: &Menu) {
+        let _ = menu.append(&self.open_window);
+        let _ = menu.append(&self.toggle_game);
+        let _ = menu.append(&self.enabled);
+        let _ = menu.append(&self.open_folder);
+    }
+}
+
+/// Runs a statistics menu action (shared by the right-click menu and the tray).
+///
+/// @param action The part of the id after `stats:`.
+pub fn handle_stats_action(action: &str) {
+    match action {
+        "open-window" => crate::stats_window::open(),
+        "toggle-game" => {
+            if let Some(message) = crate::stats::toggle_current_app_game() {
+                events::send(AppEvent::Toast(message));
+            }
+        }
+        "enabled" => {
+            let settings = app::change_settings(|s| s.stats_enabled = !s.stats_enabled);
+            let message = if settings.stats_enabled {
+                "Counting keys and clicks"
+            } else {
+                "Stopped counting keys and clicks"
+            };
+            events::send(AppEvent::Toast(message.to_string()));
+        }
+        "open-folder" => {
+            crate::stats::save_now();
+            let folder = crate::config::app_data_dir();
+            let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
+        }
+        _ => {}
+    }
+}
+
 /// Builds the right-click menu for the current settings.
 ///
 /// @param settings The current settings.
@@ -101,6 +210,9 @@ pub fn build_context_menu(settings: &AppSettings, cats: &[CatSkinConfig]) -> Men
     let _ = menu.append(&size);
     append_separator(&menu);
 
+    StatsMenuItems::new("ctx:", settings).append_to(&menu);
+    append_separator(&menu);
+
     append_check(&menu, "ctx:privacy", "Close eyes while typing passwords", settings.privacy_password_guard);
     append_check(&menu, "ctx:bubbles", "Key bubbles", settings.show_key_bubbles);
     append_check(&menu, "ctx:lock", "Lock click-through (hold Alt to unlock)", settings.click_through_locked);
@@ -139,6 +251,10 @@ pub fn show_context_menu(menu: &Menu, hwnd: isize) -> bool {
 pub fn handle_context_menu_id(id: &str) -> Option<MenuOutcome> {
     let action = id.strip_prefix("ctx:")?;
 
+    if let Some(stats_action) = action.strip_prefix("stats:") {
+        handle_stats_action(stats_action);
+        return Some(MenuOutcome::Done);
+    }
     if let Some(breed) = action.strip_prefix("breed:") {
         app::apply_breed_and_save(breed);
         return Some(MenuOutcome::Done);

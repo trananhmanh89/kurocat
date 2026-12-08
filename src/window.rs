@@ -45,7 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UpdateLayeredWindow, HCURSOR, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_ARROW, IDC_SIZEALL,
     MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -743,6 +743,7 @@ impl WindowState {
     ///
     /// @param input The event.
     fn handle_input(&mut self, input: InputEvent) {
+        crate::stats::record_input(&input);
         match input {
             InputEvent::KeyDown { vk, repeat, .. } => self.engine.on_key_down(vk, repeat),
             InputEvent::KeyUp { vk, .. } => self.engine.on_key_up(vk),
@@ -750,7 +751,7 @@ impl WindowState {
             InputEvent::MouseDown { button } => self.engine.on_mouse_down(&button),
             InputEvent::MouseUp { button } => self.engine.on_mouse_up(&button),
             InputEvent::MouseWheel { .. } => self.engine.on_mouse_wheel(),
-            InputEvent::PrivacyTyping => self.engine.on_privacy_typing(),
+            InputEvent::PrivacyTyping { .. } => self.engine.on_privacy_typing(),
         }
     }
 
@@ -1173,6 +1174,12 @@ fn on_tray_icon_event(event: tray_icon::TrayIconEvent) {
         }
     );
     if opens_menu {
+        // Fill in fresh statistics before the menu appears.
+        with_state(|state| {
+            if let Some(tray) = state.tray.as_mut() {
+                tray.refresh_stats(&state.settings);
+            }
+        });
         let hwnd = events::main_window() as HWND;
         if !hwnd.is_null() {
             TRAY_MENU_TIMER_RUNNING.store(true, Ordering::SeqCst);
@@ -1244,6 +1251,13 @@ unsafe extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPA
         WM_KUROCAT_QUIT => {
             // A newly started KuroCat replaces this one.
             events::send(AppEvent::Quit);
+            0
+        }
+        WM_ENDSESSION => {
+            // Windows is shutting down or the user signs out: keep today's statistics.
+            if wparam != 0 {
+                crate::stats::save_now();
+            }
             0
         }
         WM_CLOSE => 0,

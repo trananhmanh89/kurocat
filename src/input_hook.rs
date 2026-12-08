@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum InputEvent {
-    /// A key went down. `repeat` is true for auto-repeat while the key is held.
-    KeyDown { vk: u32, scan: u32, repeat: bool },
+    /// A key went down. `repeat` is true for auto-repeat while the key is held. `injected` is
+    /// true when software sent the key (an input method such as Unikey, a macro tool, a password
+    /// manager) instead of a physical key press.
+    KeyDown { vk: u32, scan: u32, repeat: bool, injected: bool },
     /// A key went up.
     KeyUp { vk: u32, scan: u32 },
     /// A mouse button went down: "left", "right" or "middle".
@@ -28,11 +30,12 @@ pub enum InputEvent {
     /// The mouse moved. `x`/`y` are screen pixels, `nx`/`ny` are 0..1 across the virtual screen.
     MouseMove { x: i32, y: i32, nx: f64, ny: f64 },
     /// A key was pressed while a password field has focus. No key information is included.
-    PrivacyTyping,
+    /// `injected` is true when software sent the key (for example a password manager).
+    PrivacyTyping { injected: bool },
 }
 
 enum RawHookMsg {
-    KeyDown { vk: u32, scan: u32 },
+    KeyDown { vk: u32, scan: u32, injected: bool },
     KeyUp { vk: u32, scan: u32 },
     MouseDown(&'static str),
     MouseUp(&'static str),
@@ -235,16 +238,16 @@ pub fn start_global_hooks() {
                 continue;
             }
             match msg {
-                RawHookMsg::KeyDown { vk, scan } => {
+                RawHookMsg::KeyDown { vk, scan, injected } => {
                     let repeat = dedup.on_key_down(vk);
                     if PASSWORD_PRIVACY_ACTIVE.load(Ordering::Relaxed) {
                         // Password keystrokes never leave this module: only a content-less pulse.
                         if !repeat {
-                            events::send(AppEvent::Input(InputEvent::PrivacyTyping));
+                            events::send(AppEvent::Input(InputEvent::PrivacyTyping { injected }));
                         }
                         continue;
                     }
-                    events::send(AppEvent::Input(InputEvent::KeyDown { vk, scan, repeat }));
+                    events::send(AppEvent::Input(InputEvent::KeyDown { vk, scan, repeat, injected }));
                 }
                 RawHookMsg::KeyUp { vk, scan } => {
                     let was_held = dedup.on_key_up(vk);
@@ -316,7 +319,7 @@ fn normalize_screen_point(x: i32, y: i32) -> (f64, f64) {
 /// @return The result of the next hook in the chain.
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     if code >= 0 {
@@ -326,7 +329,8 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: i
         if let Some(tx) = HOOK_TX.get() {
             match msg {
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    let _ = tx.send(RawHookMsg::KeyDown { vk: mapped_vk, scan: kb.scanCode });
+                    let injected = (kb.flags & LLKHF_INJECTED) != 0;
+                    let _ = tx.send(RawHookMsg::KeyDown { vk: mapped_vk, scan: kb.scanCode, injected });
                 }
                 WM_KEYUP | WM_SYSKEYUP => {
                     let _ = tx.send(RawHookMsg::KeyUp { vk: mapped_vk, scan: kb.scanCode });

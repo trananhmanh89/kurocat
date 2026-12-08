@@ -2,7 +2,7 @@
 
 use crate::cats::{all_cats, cat_exists, cats_path, sanitize_cat_id};
 use crate::config::{
-    config_path, load_settings, normalize_keyboard_layout, normalize_keyboard_orientation,
+    config_path, load_settings, normalize_app_list, normalize_keyboard_layout, normalize_keyboard_orientation,
     save_settings, set_windows_autostart, try_load_settings, AppSettings,
 };
 use crate::events::{self, AppEvent, WindowCommand};
@@ -124,6 +124,8 @@ pub fn update_settings(mut patch: AppSettings) -> AppSettings {
     }
     patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
     patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
+    patch.game_apps = normalize_app_list(&patch.game_apps);
+    patch.non_game_apps = normalize_app_list(&patch.non_game_apps);
 
     let previous = settings();
     if patch.autostart != previous.autostart {
@@ -308,13 +310,13 @@ fn start_demo_input() {
         std::thread::sleep(Duration::from_millis(1200));
         let keys: [u32; 7] = [0x46, 0x53, 0x41, 0x45, 0x20, 0xA0, 0x4B];
         for vk in keys {
-            events::send(AppEvent::Input(InputEvent::KeyDown { vk, scan: 0, repeat: false }));
+            events::send(AppEvent::Input(InputEvent::KeyDown { vk, scan: 0, repeat: false, injected: false }));
             std::thread::sleep(Duration::from_millis(100));
             events::send(AppEvent::Input(InputEvent::KeyUp { vk, scan: 0 }));
         }
         events::send(AppEvent::Input(InputEvent::MouseMove { x: 400, y: 400, nx: 0.25, ny: 0.4 }));
         events::send(AppEvent::Input(InputEvent::MouseDown { button: "left".to_string() }));
-        events::send(AppEvent::Input(InputEvent::KeyDown { vk: 0x4B, scan: 0, repeat: false }));
+        events::send(AppEvent::Input(InputEvent::KeyDown { vk: 0x4B, scan: 0, repeat: false, injected: false }));
     });
 }
 
@@ -359,8 +361,12 @@ pub fn run() {
     crate::mcp::start_http_mcp_server(mcp_port, reload_and_emit_all);
 
     if std::env::args().any(|arg| arg == "--demo") {
+        // The scripted demo input is not real typing, so it is not counted.
         start_demo_input();
+    } else {
+        crate::stats::start();
     }
 
     pet_window.run(tray);
+    crate::stats::save_now();
 }

@@ -141,6 +141,17 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "get_stats",
+            "description": "Read the user's keyboard and mouse statistics: key presses, estimated words, clicks, scroll steps, active minutes, actions per minute, most used keys and apps. Totals are given for today, this week (Monday first), this month, this year and all time, each split into work and games. Optionally add a per-day series for charts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": { "type": "integer", "minimum": 0, "maximum": 366, "description": "How many recent days (today included) to list one by one. Default 0 (none)." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "get_settings",
             "description": "Read current KuroCat desktop pet settings (active cat, scale, bubbles, petting purr sound, always-on-top, click-through lock, MCP status).",
             "inputSchema": {
@@ -151,10 +162,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_settings",
-            "description": "Update KuroCat desktop pet settings live (scale 0.2-1.5, showKeyBubbles, soundEnabled, alwaysOnTop, clickThroughLocked, catBreed, keyboardLayout 65|108, keyboardOrientation cat|viewer, autostart).",
+            "description": "Update KuroCat desktop pet settings live (scale 0.2-1.5, showKeyBubbles, soundEnabled, alwaysOnTop, clickThroughLocked, catBreed, keyboardLayout 65|108, keyboardOrientation cat|viewer, autostart, statsEnabled, gameApps, nonGameApps).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "statsEnabled": { "type": "boolean", "description": "Count key presses, words, clicks and scrolls." },
+                    "gameApps": { "type": "array", "items": { "type": "string" }, "description": "Exe names that always count as games, e.g. [\"minecraft.exe\"]. Replaces the whole list." },
+                    "nonGameApps": { "type": "array", "items": { "type": "string" }, "description": "Exe names that never count as games, even full screen. Replaces the whole list." },
                     "catBreed": { "type": "string" },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "keyboardLayout": { "type": "string", "enum": ["65", "108"] },
@@ -191,6 +205,23 @@ fn err_text(msg: &str) -> Value {
         "content": [{ "type": "text", "text": msg }],
         "isError": true
     })
+}
+
+/// Reads a tool argument that is a list of strings.
+///
+/// @param args The tool arguments.
+/// @param name The argument name.
+/// @return The strings (non-string entries are skipped), or None when the argument is missing
+///         or not an array.
+fn string_list_argument(args: &Value, name: &str) -> Option<Vec<String>> {
+    let entries = args.get(name)?.as_array()?;
+    let mut list: Vec<String> = Vec::new();
+    for entry in entries {
+        if let Some(text) = entry.as_str() {
+            list.push(text.to_string());
+        }
+    }
+    Some(list)
 }
 
 /// Runs one tool call.
@@ -287,6 +318,10 @@ fn execute_tool(name: &str, args: &Value, on_change: &dyn Fn()) -> Value {
                 Err(e) => err_text(&format!("Failed to delete cat: {}", e)),
             }
         }
+        "get_stats" => {
+            let day_count = args.get("days").and_then(|v| v.as_u64()).unwrap_or(0).min(366) as u32;
+            ok_text(crate::stats::mcp_report(day_count))
+        }
         "get_settings" => ok_text(serde_json::to_value(load_settings()).unwrap_or(json!({}))),
         "update_settings" => {
             let mut s = load_settings();
@@ -318,6 +353,15 @@ fn execute_tool(name: &str, args: &Value, on_change: &dyn Fn()) -> Value {
             }
             if let Some(b) = args.get("clickThroughLocked").and_then(|v| v.as_bool()) {
                 s.click_through_locked = b;
+            }
+            if let Some(b) = args.get("statsEnabled").and_then(|v| v.as_bool()) {
+                s.stats_enabled = b;
+            }
+            if let Some(list) = string_list_argument(args, "gameApps") {
+                s.game_apps = crate::config::normalize_app_list(&list);
+            }
+            if let Some(list) = string_list_argument(args, "nonGameApps") {
+                s.non_game_apps = crate::config::normalize_app_list(&list);
             }
             if let Some(b) = args.get("autostart").and_then(|v| v.as_bool()) {
                 if set_windows_autostart(b).is_ok() {

@@ -22,6 +22,8 @@ mod privacy;
 mod render;
 mod single_instance;
 mod skins;
+mod stats;
+mod stats_window;
 mod tray;
 mod window;
 

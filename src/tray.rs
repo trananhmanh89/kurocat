@@ -34,6 +34,7 @@ const ID_MCP: &str = "tray:mcp_toggle";
 const ID_QUIT: &str = "tray:quit";
 const BREED_ID_PREFIX: &str = "tray:breed:";
 const SCALE_ID_PREFIX: &str = "tray:scale:";
+const STATS_ID_PREFIX: &str = "tray:stats:";
 
 /// Scale choices in percent, with their menu labels.
 const SCALE_CHOICES: [(u32, &str); 7] = [
@@ -64,6 +65,7 @@ pub struct Tray {
     breed_menu: Submenu,
     breed_items: Vec<(String, CheckMenuItem)>,
     scale_items: Vec<(u32, CheckMenuItem)>,
+    stats_items: crate::menus::StatsMenuItems,
 }
 
 /// Tooltip shown while listening is active.
@@ -200,6 +202,10 @@ impl Tray {
             scale_items.push((percent, item));
         }
 
+        let stats_items = crate::menus::StatsMenuItems::new(ID_PREFIX, initial);
+        let separator_stats_top = PredefinedMenuItem::separator();
+        let separator_stats_bottom = PredefinedMenuItem::separator();
+
         let desktop_shortcut = plain_item(ID_DESKTOP_SHORTCUT, "Create desktop shortcut (KuroCat)", true);
         let reset_pos = plain_item(ID_RESET_POS, "Move back to the bottom-right corner", true);
         let autostart = check_item(ID_AUTOSTART, "Start with Windows", initial.autostart);
@@ -221,6 +227,12 @@ impl Tray {
             &breed_menu,
             &keyboard_menu,
             &scale_menu,
+            &separator_stats_top,
+            &stats_items.open_window,
+            &stats_items.toggle_game,
+            &stats_items.enabled,
+            &stats_items.open_folder,
+            &separator_stats_bottom,
             &desktop_shortcut,
             &reset_pos,
             &autostart,
@@ -257,6 +269,7 @@ impl Tray {
             breed_menu,
             breed_items: Vec::new(),
             scale_items,
+            stats_items,
         };
         tray.rebuild_cats(&crate::cats::all_cats(), &initial.cat_breed);
         tray.sync(initial);
@@ -289,6 +302,14 @@ impl Tray {
         }
     }
 
+    /// Updates the statistics items (current app name, check marks). Called right before the
+    /// tray menu opens.
+    ///
+    /// @param settings The current settings.
+    pub fn refresh_stats(&mut self, settings: &AppSettings) {
+        self.stats_items.refresh(settings);
+    }
+
     /// Replaces the cats in the appearance submenu.
     ///
     /// @param cats All cats, built-in and custom.
@@ -316,6 +337,11 @@ impl Tray {
             return false;
         }
 
+        if let Some(stats_action) = id.strip_prefix(STATS_ID_PREFIX) {
+            crate::menus::handle_stats_action(stats_action);
+            self.sync(&app::settings());
+            return true;
+        }
         if let Some(cat_id) = id.strip_prefix(BREED_ID_PREFIX) {
             app::apply_breed_and_save(cat_id);
             return true;

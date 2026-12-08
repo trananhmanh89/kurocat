@@ -27,6 +27,13 @@ fn default_privacy_password_guard() -> bool {
     true
 }
 
+/// Default for counting keyboard and mouse statistics.
+///
+/// @return true.
+fn default_stats_enabled() -> bool {
+    true
+}
+
 /// Default port of the local MCP HTTP server.
 ///
 /// @return 27420.
@@ -114,6 +121,13 @@ pub struct AppSettings {
     /// Close the cat's eyes and hide keys while typing into a password field.
     #[serde(default = "default_privacy_password_guard")]
     pub privacy_password_guard: bool,
+    /// Count key presses, words, clicks and scrolls into `stats.json`.
+    #[serde(default = "default_stats_enabled")]
+    pub stats_enabled: bool,
+    /// Exe names (lower case) the user marked as games, e.g. "notepad.exe".
+    pub game_apps: Vec<String>,
+    /// Exe names (lower case) the user marked as not games, even when full screen.
+    pub non_game_apps: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -136,8 +150,28 @@ impl Default for AppSettings {
             keyboard_layout: default_keyboard_layout(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
+            stats_enabled: default_stats_enabled(),
+            game_apps: Vec::new(),
+            non_game_apps: Vec::new(),
         }
     }
+}
+
+/// Cleans up a list of exe names: trimmed, lower case, without empty entries or duplicates,
+/// sorted.
+///
+/// @param names The names to clean up.
+/// @return The cleaned list.
+pub fn normalize_app_list(names: &[String]) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for name in names {
+        let clean = name.trim().to_lowercase();
+        if !clean.is_empty() && !cleaned.contains(&clean) {
+            cleaned.push(clean);
+        }
+    }
+    cleaned.sort();
+    cleaned
 }
 
 /// Folder that holds the settings and custom cats.
